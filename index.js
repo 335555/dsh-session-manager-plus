@@ -225,7 +225,7 @@ function plainText(text) {
  */
 function surfaceTranscript(session, events, options = {}) {
   const perMessage = options.perMessage ?? 4000
-  const total = options.total ?? 60000
+  const total = options.total ?? 100000
   const order = Array.isArray(session?.surface?.nodes) ? session.surface.nodes : null
   const bySeq = new Map()
   for (const event of events) bySeq.set(event.seq, event)
@@ -253,6 +253,43 @@ function surfaceTranscript(session, events, options = {}) {
   let digest = rows.join('\n\n')
   if (digest.length > total) digest = `…${digest.slice(digest.length - total)}`
   return digest
+}
+
+/** Whitespace-insensitive form used to locate a quote inside the conversation. */
+function squeeze(text) {
+  return String(text ?? '').replace(/\s+/gu, '')
+}
+
+/**
+ * The turns around a quoted passage.
+ *
+ * A quote reaches the panel as a bare string. When it came from a part of the
+ * conversation that was compacted away — or from before this panel's snapshot —
+ * the model would see one sentence with no idea what it was talking about, so
+ * the two messages on each side travel with it.
+ */
+function quoteContext(events, quote) {
+  const needle = squeeze(quote).slice(0, 60)
+  if (needle.length < 4) return ''
+  const messages = []
+  for (const event of events) {
+    if (event?.type !== 'user/message' && event?.type !== 'assistant/message') continue
+    const text = plainText(messageText(eventMessage(event)))
+    if (text === '') continue
+    messages.push({ role: event.type === 'user/message' ? '用户' : '助手', text })
+  }
+  const hit = messages.findIndex((row) => squeeze(row.text).includes(needle))
+  if (hit < 0) return ''
+  const start = Math.max(0, hit - 2)
+  const picked = messages.slice(start, hit + 3)
+  const rows = picked.map((row, index) => {
+    const marker = start + index === hit ? '（被引用）' : ''
+    const body = row.text.length > 1200 ? `${row.text.slice(0, 1200)}…（已截断）` : row.text
+    return `【${row.role}${marker}】${body}`
+  })
+  let around = rows.join('\n\n')
+  if (around.length > 6000) around = `${around.slice(0, 6000)}…（已截断）`
+  return around
 }
 
 /** Activity kinds the Harness reports for a session that must stop before it is removed. */
@@ -585,8 +622,7 @@ export function apply(ctx) {
             const agents = ctx.get('agents')
             if (!agents || typeof agents.create !== 'function') {
               return json(res, 503, { ok: false, error: '宿主没有提供 agents 服务。' })
-            }
-            const body = await readJsonBody(req)
+            }            const body = await readJsonBody(req)
             const parentSessionId = typeof body?.parentSessionId === 'string' ? body.parentSessionId : ''
             const live = ctx.get('sessions')?.list?.() ?? []
             const parent = live.find((session) => session.id === parentSessionId)
@@ -675,13 +711,20 @@ export function apply(ctx) {
               // The surface refers to durable sequence numbers, so read the whole log,
               // not the live window (which starts at the seed boundary).
               const events = validSessionId(body?.sessionId) ? await persistedEvents(ctx, body.sessionId) : []
-              const digest = surfaceTranscript(parentAgent?.session, events, { perMessage: 4000, total: 60000 })
+              const digest = surfaceTranscript(parentAgent?.session, events, { perMessage: 4000, total: 100000 })
               if (digest !== '') {
                 first.push(
                   `【主对话记录】以下是这次提问之前的对话内容，只作背景参考：不要接着完成其中的任务、不要模仿其中的工具调用，只回答最后那个问题。\n\n${digest}`,
                 )
               }
-              if (quote !== '') first.push(`【用户在主对话中选中的文字${quoteSource === '' ? '' : `（${quoteSource}）`}】\n「${quote}」`)
+              if (quote !== '') {
+                // The quote may come from a part of the conversation that was
+                // compacted away (or from before this snapshot), so on its own it
+                // would arrive without the turns it belongs to.
+                const around = quoteContext(events, quote)
+                if (around !== '') first.push(`【引用所在的上下文】\n${around}`)
+                first.push(`【用户在主对话中选中的文字${quoteSource === '' ? '' : `（${quoteSource}）`}】\n「${quote}」`)
+              }
               first.push(`【追问】\n${question}`)
               text = first.join('\n\n')
             }
