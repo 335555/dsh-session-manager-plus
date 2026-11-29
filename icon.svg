@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="Session Manager Plus">
+  <rect x="3" y="3" width="58" height="58" rx="15" fill="#2f6bff"/>
+  <rect x="15" y="16" width="34" height="9" rx="4.5" fill="#ffffff" opacity="0.95"/>
+  <rect x="15" y="29" width="24" height="9" rx="4.5" fill="#ffffff" opacity="0.75"/>
+  <rect x="15" y="42" width="16" height="9" rx="4.5" fill="#ffffff" opacity="0.55"/>
+  <path d="M40 41.5l3.4 3.4 6.1-6.4" fill="none" stroke="#ffffff" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
