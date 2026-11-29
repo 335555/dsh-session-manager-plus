@@ -282,13 +282,18 @@ function quoteContext(events, quote) {
   if (hit < 0) return ''
   const start = Math.max(0, hit - 2)
   const picked = messages.slice(start, hit + 3)
+  // The quoted passage outranks the general transcript, so it gets the same
+  // generous budget: a long answer that contains the quote arrives whole instead
+  // of being clipped after a thousand characters.
+  const perRow = 20000
+  const total = 100000
   const rows = picked.map((row, index) => {
     const marker = start + index === hit ? '（被引用）' : ''
-    const body = row.text.length > 1200 ? `${row.text.slice(0, 1200)}…（已截断）` : row.text
+    const body = row.text.length > perRow ? `${row.text.slice(0, perRow)}…（已截断）` : row.text
     return `【${row.role}${marker}】${body}`
   })
   let around = rows.join('\n\n')
-  if (around.length > 6000) around = `${around.slice(0, 6000)}…（已截断）`
+  if (around.length > total) around = `${around.slice(0, total)}…（已截断）`
   return around
 }
 
