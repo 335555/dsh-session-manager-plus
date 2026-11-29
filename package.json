@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": false,
   "type": "module",
-  "description": "会话管理增强：就地编辑历史提问（覆盖/分支）、划选引用与临时追问面板、彻底删除已归档会话。",
+  "description": "会话管理增强：划选引用、临时追问面板、编辑历史提问（覆盖/分支）、快捷删除会话",
   "license": "MIT",
   "repository": {
     "type": "git",
