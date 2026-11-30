@@ -910,7 +910,40 @@ window.__ModuleLoader__.load({
      * nobody has to remember what will be re-sent.
      */
     function InlinePromptEditor({ initial, preserved, renderFactorySlot, loadImage, facts, onCancel, onNext }) {
-      const [value, setValue] = React.useState(initial)
+      // A message that carries quotes must not open showing raw `<chat_selection>`
+      // markup: the quotes become readable placeholders in the text (so their
+      // position survives editing) and chips above the box, and the exact payload
+      // is put back on submit.
+      const quotes = React.useMemo(() => {
+        const pattern = new RegExp(`<${QUOTE_TAG}([^>]*)>\\n?([\\s\\S]*?)\\n?</${QUOTE_TAG}>`, 'gu')
+        const found = []
+        for (const match of String(initial ?? '').matchAll(pattern)) {
+          const attrs = match[1] ?? ''
+          const turn = /turn="([^"]*)"/u.exec(attrs)
+          const role = /role="([^"]*)"/u.exec(attrs)
+          found.push({
+            raw: match[0],
+            text: (match[2] ?? '').trim(),
+            turn: turn ? turn[1] : null,
+            role: role ? role[1] : null,
+          })
+        }
+        return found
+      }, [initial])
+
+      const tokenFor = (index) => {
+        const quote = quotes[index]
+        const head = quote.text.replace(/\s+/gu, ' ').slice(0, 16)
+        return `【引用 ${index + 1}：${head}${quote.text.length > 16 ? '…' : ''}】`
+      }
+
+      const editable = React.useMemo(() => {
+        if (quotes.length === 0) return String(initial ?? '')
+        let index = 0
+        return String(initial ?? '').replace(new RegExp(`<${QUOTE_TAG}([^>]*)>\\n?([\\s\\S]*?)\\n?</${QUOTE_TAG}>`, 'gu'), () => tokenFor(index++))
+      }, [initial, quotes])
+
+      const [value, setValue] = React.useState(editable)
       const [error, setError] = React.useState(null)
       const areaRef = React.useRef(null)
       const hasVisual = (preserved.attachments?.length ?? 0) > 0 || (preserved.extraBlocks?.length ?? 0) > 0
@@ -931,9 +964,27 @@ window.__ModuleLoader__.load({
       }, [])
 
       React.useEffect(grow, [value])
+      React.useEffect(() => setValue(editable), [editable])
+
+      const restore = (draft) => {
+        if (quotes.length === 0) return draft
+        const used = new Set()
+        let next = draft.replace(/【引用\s*(\d+)[:：][^】]*】/gu, (match, number) => {
+          const index = Number(number) - 1
+          const quote = quotes[index]
+          if (!quote || used.has(index)) return match
+          used.add(index)
+          return quote.raw
+        })
+        // A quote whose placeholder was edited away still belongs to the message.
+        for (let index = 0; index < quotes.length; index += 1) {
+          if (!used.has(index)) next = `${quotes[index].raw}\n${next}`
+        }
+        return next
+      }
 
       const submit = () => {
-        const next = value.trim()
+        const next = restore(value).trim()
         if (next === '') {
           setError(t('edit.empty'))
           return
@@ -954,6 +1005,24 @@ window.__ModuleLoader__.load({
                 facts,
                 interactive: false,
               }),
+            )
+          : null,
+        quotes.length > 0
+          ? h(
+              'div',
+              { className: 'sm-inlineQuotes' },
+              quotes.map((quote, index) =>
+                h(
+                  'span',
+                  {
+                    key: index,
+                    className: 'sm-sentQuote',
+                    title: [quote.turn ? `第 ${quote.turn} 轮` : '', quote.role ?? '', quote.text].filter(Boolean).join(' · '),
+                  },
+                  icon('quote', 12),
+                  h('span', { className: 'sm-sentQuoteText' }, quoteLabel(quote.text)),
+                ),
+              ),
             )
           : null,
         h('textarea', {
@@ -2062,6 +2131,8 @@ window.__ModuleLoader__.load({
 .sm-inlineInput{box-sizing:border-box;width:100%;min-height:46px;max-height:420px;padding:0;border:0;outline:none;resize:none;overflow-y:auto;background:transparent;color:var(--dsw-alias-label-primary);font:inherit;font-size:14px;line-height:1.65}
 .sm-inlineVisual{display:flex;flex-wrap:wrap;gap:6px;min-width:0}
 .sm-inlineVisual>div{align-items:flex-start}
+/* The quotes this message carries, shown as chips while it is being edited. */
+.sm-inlineQuotes{display:flex;flex-wrap:wrap;gap:4px;min-width:0;font-size:13px;line-height:1.65}
 .sm-inlineError{font-size:12px;color:var(--dsw-alias-state-error-primary,#d33)}
 .sm-inlineFoot{display:flex;align-items:center;justify-content:flex-end;gap:8px}
 .sm-smallBtn{height:28px;padding:0 14px;font-size:12.5px}
