@@ -639,7 +639,10 @@ export function apply(ctx) {
             // the panel agent replay them ("tool result has no matching call") instead
             // of answering. The memory travels as a plain text transcript in the first
             // message instead — same recall, no tool protocol involved.
-            const baseMeta = { ...(cwd === undefined ? {} : { cwd }) }
+            // `origin: 'subagent'` is what keeps this Session out of the sidebar: the
+            // session list hides subagent-origin sessions outright, and without it the
+            // panel shows up under 未分组 titled with the transcript's first line.
+            const baseMeta = { ...(cwd === undefined ? {} : { cwd }), origin: 'subagent', delegationDepth: 1 }
             // Whatever the preset gives this Agent, the panel only needs one extra
             // tool of its own: `read`. Registering it into the scratch Agent's scope
             // keeps file access confined to the panel.
