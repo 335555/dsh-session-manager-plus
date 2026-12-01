@@ -226,6 +226,9 @@ function plainText(text) {
 function surfaceTranscript(session, events, options = {}) {
   const perMessage = options.perMessage ?? 4000
   const total = options.total ?? 100000
+  // `after` turns the same reader into a delta: only the turns this panel has not
+  // seen yet, which is how a long-lived panel follows the main conversation.
+  const after = typeof options.after === 'number' ? options.after : Number.NEGATIVE_INFINITY
   const order = Array.isArray(session?.surface?.nodes) ? session.surface.nodes : null
   const bySeq = new Map()
   for (const event of events) bySeq.set(event.seq, event)
@@ -238,7 +241,7 @@ function surfaceTranscript(session, events, options = {}) {
   }
   if (lastEnd > Number.NEGATIVE_INFINITY) closed = lastEnd
   const visible = (order === null ? events : order.map((seq) => bySeq.get(seq)).filter(Boolean)).filter(
-    (event) => typeof event?.seq !== 'number' || event.seq <= closed,
+    (event) => typeof event?.seq !== 'number' || (event.seq <= closed && event.seq > after),
   )
   const rows = []
   for (const event of visible) {
@@ -251,6 +254,12 @@ function surfaceTranscript(session, events, options = {}) {
     rows.push(isCheckpoint ? `【主对话压缩摘要】\n${body}` : `【${event.type === 'user/message' ? '用户' : '助手'}】${body}`)
   }
   let digest = rows.join('\n\n')
+  // A delta that starts mid-turn (its question opened before the previous ask)
+  // would read as an answer to nothing; drop that orphan.
+  if (after > Number.NEGATIVE_INFINITY && digest.startsWith('【助手】')) {
+    const cut = digest.indexOf('\n\n')
+    digest = cut < 0 ? '' : digest.slice(cut + 2)
+  }
   if (digest.length > total) digest = `…${digest.slice(digest.length - total)}`
   return digest
 }
@@ -681,7 +690,7 @@ export function apply(ctx) {
             }
             try {
               const handle = await agents.create(createOptions)
-              scratches.set(scratchId, { handle, turns: 0, onFrame: null, createdAt: Date.now() })
+              scratches.set(scratchId, { handle, turns: 0, onFrame: null, syncedThrough: 0, createdAt: Date.now() })
               await addScratchId(harnessHome(), scratchId)
               json(res, 200, { ok: true, scratchId, preset: presetId })
             } catch (error) {
@@ -708,34 +717,52 @@ export function apply(ctx) {
             const quoteSource = typeof body?.quoteSource === 'string' ? body.quoteSource.trim().slice(0, 120) : ''
             if (question === '') return json(res, 400, { ok: false, error: '追问内容为空。' })
 
-            let text = question
+            // Every turn, not just the first: a quote selected while the panel is
+            // already open is exactly as much a quote as the first one.
+            const parentAgent = ctx.get('agents')?.get?.(body?.sessionId)
+            const events = validSessionId(body?.sessionId) ? await persistedEvents(ctx, body.sessionId) : []
+            const parts = []
             if (entry.turns === 0) {
-              const first = []
               // The conversation travels as text, not as fork history: enough for the
               // model to recall it, without a tool-call protocol it cannot honour. It
               // is read off the model-visible surface, so a compacted conversation
               // arrives as its checkpoint summary plus the turns after it.
-              const parentAgent = ctx.get('agents')?.get?.(body?.sessionId)
-              // The surface refers to durable sequence numbers, so read the whole log,
-              // not the live window (which starts at the seed boundary).
-              const events = validSessionId(body?.sessionId) ? await persistedEvents(ctx, body.sessionId) : []
               const digest = surfaceTranscript(parentAgent?.session, events, { perMessage: 4000, total: 100000 })
               if (digest !== '') {
-                first.push(
+                parts.push(
                   `【主对话记录】以下是这次提问之前的对话内容，只作背景参考：不要接着完成其中的任务、不要模仿其中的工具调用，只回答最后那个问题。\n\n${digest}`,
                 )
               }
-              if (quote !== '') {
-                // The quote may come from a part of the conversation that was
-                // compacted away (or from before this snapshot), so on its own it
-                // would arrive without the turns it belongs to.
-                const around = quoteContext(events, quote)
-                if (around !== '') first.push(`【引用所在的上下文】\n${around}`)
-                first.push(`【用户在主对话中选中的文字${quoteSource === '' ? '' : `（${quoteSource}）`}】\n「${quote}」`)
-              }
-              first.push(`【追问】\n${question}`)
-              text = first.join('\n\n')
+            } else {
+              // The panel can outlive several main-conversation turns: hand it what
+              // happened since, so the snapshot does not go stale while it stays open.
+              const delta = surfaceTranscript(parentAgent?.session, events, {
+                after: typeof entry.syncedThrough === 'number' ? entry.syncedThrough : 0,
+                perMessage: 2000,
+                total: 30000,
+              })
+              if (delta !== '') parts.push(`【主对话新增内容】下面是上次追问之后主对话里新增的回合，同样只作背景参考。\n\n${delta}`)
             }
+            if (quote !== '') {
+              // The quote may come from a part of the conversation that was compacted
+              // away (or from before this snapshot), so on its own it would arrive
+              // without the turns it belongs to.
+              const around = quoteContext(events, quote)
+              if (around !== '') parts.push(`【引用所在的上下文】\n${around}`)
+              // When the surrounding turns already show the passage itself, printing it
+              // again reads as two quotes; the marked row above is the quote.
+              const quoted = quote.trim()
+              if (quoted !== '' && !around.includes(quoted)) {
+                parts.push(`【用户在主对话中选中的文字${quoteSource === '' ? '' : `（${quoteSource}）`}】\n「${quoted}」`)
+              }
+            }
+            parts.push(entry.turns === 0 ? `【追问】\n${question}` : question)
+            const text = parts.join('\n\n')
+            let latestEnd = 0
+            for (const event of events) {
+              if (event?.type === 'turn/end' && typeof event.seq === 'number') latestEnd = Math.max(latestEnd, event.seq)
+            }
+            entry.syncedThrough = latestEnd
 
             res.writeHead(200, {
               'content-type': 'application/x-ndjson; charset=utf-8',
