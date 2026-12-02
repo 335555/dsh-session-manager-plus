@@ -62,8 +62,9 @@ window.__ModuleLoader__.load({
       'ask.thinking': '正在思考…',
       'ask.thinkingLabel': '思考',
       'ask.base': '基于「{title}」',
-      'ask.branchAt': '{time} 的快照',
+      'ask.branchAt': '{time} 起',
       'ask.branchAtHint': '从这个时间点的对话开始；之后主对话新增的回合，会在下一次提问时一起带上',
+      'ask.syncedTo': '已跟进到 {time}',
       'ask.ephemeral': '关掉这个标签页，这些追问就消失了。',
       'ask.noSession': '先在左侧打开一个会话。',
       'ask.greeting': '侧边追问：基于主对话背景回答，关闭即丢弃，不写入任何会话记录。',
@@ -117,8 +118,9 @@ window.__ModuleLoader__.load({
       'ask.thinking': 'Thinking…',
       'ask.thinkingLabel': 'Thinking',
       'ask.base': 'Based on “{title}”',
-      'ask.branchAt': 'snapshot {time}',
-      'ask.branchAtHint': 'The conversation as of this moment; turns added afterwards are handed over with the next question',
+      'ask.branchAt': 'from {time}',
+      'ask.branchAtHint': 'The conversation from this moment on; turns added afterwards are handed over with the next question',
+      'ask.syncedTo': 'caught up to {time}',
       'ask.ephemeral': 'Close this tab and the questions are gone.',
       'ask.noSession': 'Open a conversation on the left first.',
       'ask.greeting': 'Side chat answers with the conversation as background. Nothing is written back.',
@@ -430,7 +432,7 @@ window.__ModuleLoader__.load({
     const panelMemory = new Map()
 
     function panelStateFor(sessionId) {
-      return panelMemory.get(sessionId) ?? { thread: [], draft: '', quote: '', quoteSource: '', scratchId: '', branchAt: 0 }
+      return panelMemory.get(sessionId) ?? { thread: [], draft: '', quote: '', quoteSource: '', scratchId: '', branchAt: 0, syncedAt: 0 }
     }
 
     function rememberPanel(sessionId, patch) {
@@ -538,7 +540,7 @@ window.__ModuleLoader__.load({
       return body.scratchId
     }
 
-    async function askScratch({ scratchId, sessionId, quote, quoteSource, question, signal, onDelta, onReasoning, onReset }) {
+    async function askScratch({ scratchId, sessionId, quote, quoteSource, question, signal, onDelta, onReasoning, onReset, onSync }) {
       const response = await fetch(`${API}/scratch-ask`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -568,6 +570,7 @@ window.__ModuleLoader__.load({
           if (event?.t === 'r') onReasoning(String(event.d ?? ''))
           else if (event?.t === 'x') onDelta(String(event.d ?? ''))
           else if (event?.t === 'reset') onReset()
+          else if (event?.t === 'sync') onSync(Number(event.d ?? 0))
           else if (event?.t === 'e') failure = new Error(String(event.d ?? '追问失败'))
         } catch (error) {
           if (error instanceof SyntaxError) onDelta(trimmed)
@@ -1358,6 +1361,9 @@ window.__ModuleLoader__.load({
       const [thread, setThread] = React.useState(() => panelStateFor(props.sessionId).thread)
       const [draft, setDraft] = React.useState(() => panelStateFor(props.sessionId).draft)
       const [branchAt, setBranchAt] = React.useState(() => panelStateFor(props.sessionId).branchAt ?? 0)
+      // Where the panel's background currently reaches: the same as branchAt until a
+      // follow-up pulls newer turns in, then later than it.
+      const [syncedAt, setSyncedAt] = React.useState(() => panelStateFor(props.sessionId).syncedAt ?? 0)
       const [busy, setBusy] = React.useState(false)
       const [error, setError] = React.useState(null)
       // Which conversation this panel belongs to: the title of the Session it was
@@ -1389,9 +1395,14 @@ window.__ModuleLoader__.load({
         setQuote(saved.quote)
         setQuoteSource(saved.quoteSource)
         setBranchAt(saved.branchAt ?? 0)
+        setSyncedAt(saved.syncedAt ?? 0)
         scratchRef.current = saved.scratchId
         setError(null)
       }, [panelKey])
+
+      React.useEffect(() => {
+        rememberPanel(panelKey, { syncedAt })
+      }, [syncedAt, panelKey])
 
       React.useEffect(() => {
         rememberPanel(panelKey, { thread })
@@ -1515,6 +1526,10 @@ window.__ModuleLoader__.load({
         // A failed model attempt is retried server-side; the panel must drop what the
         // dead attempt had already printed instead of concatenating the retry onto it.
         const onReset = () => patchLast(() => ({ text: '', reasoning: '' }))
+        // How far the panel's background now reaches in the main conversation.
+        const onSync = (time) => {
+          if (Number.isFinite(time) && time > 0) setSyncedAt(time)
+        }
         try {
           // Prefer a throwaway Session (real tools, same cwd, deleted on close);
           // fall back to the lightweight one-shot call when it cannot be created.
@@ -1538,6 +1553,7 @@ window.__ModuleLoader__.load({
               onDelta,
               onReasoning,
               onReset,
+              onSync,
             })
             usedScratch = true
           } catch (scratchFailure) {
@@ -1597,7 +1613,14 @@ window.__ModuleLoader__.load({
             h('div', { className: 'sm-panelTitleRow' },
               h('span', { className: 'sm-panelTitle' }, t('ask.title')),
               baseTitle ? h('span', { className: 'sm-panelBase', title: baseTitle }, formatTemplate(t('ask.base'), { title: baseTitle })) : null,
-              branchAt ? h('span', { className: 'sm-panelAt', title: t('ask.branchAtHint') }, formatTemplate(t('ask.branchAt'), { time: clockText(branchAt) })) : null,
+              branchAt
+                ? h(
+                    'span',
+                    { className: 'sm-panelAt', title: t('ask.branchAtHint') },
+                    formatTemplate(t('ask.branchAt'), { time: clockText(branchAt) }),
+                    syncedAt > branchAt + 60_000 ? ` · ${formatTemplate(t('ask.syncedTo'), { time: clockText(syncedAt) })}` : '',
+                  )
+                : null,
             ),
             h('div', { className: 'sm-panelSub' }, t('ask.ephemeral')),
           ),
