@@ -759,8 +759,12 @@ export function apply(ctx) {
             parts.push(entry.turns === 0 ? `【追问】\n${question}` : question)
             const text = parts.join('\n\n')
             let latestEnd = 0
+            let latestEndTime = 0
             for (const event of events) {
-              if (event?.type === 'turn/end' && typeof event.seq === 'number') latestEnd = Math.max(latestEnd, event.seq)
+              if (event?.type === 'turn/end' && typeof event.seq === 'number' && event.seq >= latestEnd) {
+                latestEnd = event.seq
+                latestEndTime = typeof event.time === 'number' ? event.time : latestEndTime
+              }
             }
             entry.syncedThrough = latestEnd
 
@@ -775,6 +779,9 @@ export function apply(ctx) {
             let sentText = ''
             let sentThought = ''
             const emit = (t, d) => res.write(`${JSON.stringify({ t, d })}\n`)
+            // Tell the panel how far its background now reaches, so the header can
+            // stop looking like a frozen snapshot the moment a quote pulls new turns in.
+            if (latestEndTime > 0) emit('sync', latestEndTime)
             const drain = (state) => {
               if (state.reasoning.length > sentThought.length && state.reasoning.startsWith(sentThought)) {
                 emit('r', state.reasoning.slice(sentThought.length))
